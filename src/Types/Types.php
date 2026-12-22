@@ -335,9 +335,37 @@ final class Types
                     // null = poisoned/known-unknown, do NOT fall through.
                     return $scope->get($x->name);
                 }
+                $paramType = $this->paramTypeFor($x);
+                if ($paramType !== null) {
+                    return $paramType;
+                }
             }
         }
 
+        return null;
+    }
+
+    private function paramTypeFor(Variable $x): ?Type
+    {
+        if (!is_string($x->name)) {
+            return null;
+        }
+        $fn = $this->nearestFunctionLike($x);
+        if ($fn === null) {
+            return null;
+        }
+        foreach ($fn->getParams() as $p) {
+            if (!$p->var instanceof Variable || $p->var->name !== $x->name) {
+                continue;
+            }
+            // PHPDoc refines broad natives (array → list<ClassF>, object → ClassF)
+            $doc = $this->docCommentParser->parseParamType($p);
+            $fromDoc = $this->typeParser->parseDoc($fn, $doc);
+            if ($fromDoc !== null) {
+                return $fromDoc;
+            }
+            return $this->typeParser->parse($p->type);
+        }
         return null;
     }
 

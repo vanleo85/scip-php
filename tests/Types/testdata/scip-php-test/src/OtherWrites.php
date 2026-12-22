@@ -29,4 +29,18 @@ class OtherWrites
         $f++;
         $f->f1();
     }
+
+    public function assignThenAssignOpPoisons(ClassF $f): void
+    {
+        $f = new ClassF();
+        $f ??= null;
+        $f->f1();
+    }
+
+    public function assignThenAssignRefPoisons(ClassF $f): void
+    {
+        $f = new ClassF();
+        $f =& $GLOBALS['g'];
+        $f->f1();
+    }
 }

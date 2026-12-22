@@ -316,6 +316,11 @@ final class TypesTest extends TestCase
     {
         // assignNew binds $f in its own scope only; assignUnknown must not see ClassF
         $this->assertLocalMethCall('LocalVars.php', 'f1', 30, null);
+        // first() binds $f; second() has neither assignment nor param → must stay null
+        $this->types->resetLocalScopes();
+        $this->assertLocalMethCall('ScopeLeak.php', 'f1', 12, 'TestData/ClassF#f1().');
+        $this->types->resetLocalScopes();
+        $this->assertLocalMethCall('ScopeLeak.php', 'f1', 17, null);
     }
 
     public function testResetLocalScopesClearsEnvironment(): void
@@ -352,6 +357,33 @@ final class TypesTest extends TestCase
     public function testIncPoisonsLocal(): void
     {
         $this->assertLocalMethCall('OtherWrites.php', 'f1', 30, null);
+    }
+
+    public function testLocalVarFromNativeParam(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 35, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarFromDocParam(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 43, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarUntypedParamStaysNull(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 48, null);
+    }
+
+    /** Poison must win over the ClassF param: assign sets ClassF, ??= poisons it. */
+    public function testAssignThenAssignOpPoisonBeatsParam(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 37, null);
+    }
+
+    /** Poison must win over the ClassF param: assign sets ClassF, =& poisons it. */
+    public function testAssignThenAssignRefPoisonBeatsParam(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 44, null);
     }
 
     /**
