@@ -20,15 +20,19 @@ use PhpParser\Node\Name;
 use PhpParser\Node\Param;
 use PhpParser\Node\PropertyItem;
 use PhpParser\Node\Stmt\ClassConst;
+use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\EnumCase;
 use PhpParser\Node\Stmt\Function_;
+use PhpParser\Node\Stmt\Interface_;
 use PhpParser\Node\Stmt\Namespace_;
 use PhpParser\Node\Stmt\Property;
+use PhpParser\Node\Stmt\Trait_;
 use PHPStan\PhpDocParser\Ast\Attribute;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocTagValueNode;
 use Scip\Occurrence;
+use Scip\Relationship;
 use Scip\SymbolInformation;
 use Scip\SymbolRole;
 use Scip\SyntaxKind;
@@ -198,16 +202,114 @@ final class DocIndexer
             return;
         }
         $doc = $this->docGenerator->create($n);
-        $this->symbols[$symbol] = new SymbolInformation([
-            'symbol'        => $symbol,
-            'documentation' => $doc,
-        ]);
+        $relationships = $this->relationshipsFor($n, $symbol);
+        $this->symbols[$symbol] = new SymbolInformation(
+            $relationships === []
+                ? ['symbol' => $symbol, 'documentation' => $doc]
+                : ['symbol' => $symbol, 'documentation' => $doc, 'relationships' => $relationships],
+        );
         $this->occurrences[] = new Occurrence([
             'range'        => $pos->pos($posNode),
             'symbol'       => $symbol,
             'symbol_roles' => SymbolRole::Definition,
             'syntax_kind'  => $kind,
         ]);
+    }
+
+    /**
+     * @param  non-empty-string  $symbol
+     * @return list<Relationship>
+     */
+    private function relationshipsFor(
+        Const_|ClassLike|ClassMethod|EnumCase|Function_|Param|PropertyItem $n,
+        string $symbol,
+    ): array {
+        if ($n instanceof ClassLike) {
+            return $this->extractRelationships($n);
+        }
+        if ($n instanceof ClassMethod) {
+            return $this->extractMethodRelationships($n);
+        }
+        return [];
+    }
+
+    /**
+     * @return list<Relationship>
+     */
+    private function extractRelationships(ClassLike $n): array
+    {
+        $relationships = [];
+        foreach ($n->getTraitUses() as $traitUse) {
+            foreach ($traitUse->traits as $trait) {
+                $traitSymbol = $this->types->nameDef($trait);
+                if ($traitSymbol !== null) {
+                    $relationships[] = new Relationship([
+                        'symbol'            => $traitSymbol,
+                        'is_reference'      => true,
+                        'is_implementation' => true,
+                    ]);
+                }
+            }
+        }
+        if ($n instanceof Class_) {
+            if ($n->extends !== null) {
+                $parentSymbol = $this->types->nameDef($n->extends);
+                if ($parentSymbol !== null) {
+                    $relationships[] = new Relationship([
+                        'symbol'       => $parentSymbol,
+                        'is_reference' => true,
+                    ]);
+                }
+            }
+            foreach ($n->implements as $interface) {
+                $interfaceSymbol = $this->types->nameDef($interface);
+                if ($interfaceSymbol !== null) {
+                    $relationships[] = new Relationship([
+                        'symbol'            => $interfaceSymbol,
+                        'is_implementation' => true,
+                    ]);
+                }
+            }
+        } elseif ($n instanceof Interface_) {
+            foreach ($n->extends as $parentInterface) {
+                $parentSymbol = $this->types->nameDef($parentInterface);
+                if ($parentSymbol !== null) {
+                    $relationships[] = new Relationship([
+                        'symbol'       => $parentSymbol,
+                        'is_reference' => true,
+                    ]);
+                }
+            }
+        }
+        return $relationships;
+    }
+
+    /**
+     * @return list<Relationship>
+     */
+    private function extractMethodRelationships(ClassMethod $n): array
+    {
+        $relationships = [];
+        $parent = $n->getAttribute('parent');
+        if (!($parent instanceof ClassLike)) {
+            return $relationships;
+        }
+        $classSymbol = $this->namer->name($parent);
+        if ($classSymbol === null) {
+            return $relationships;
+        }
+        $methodName = $n->name->toString();
+        if ($methodName === '') {
+            return $relationships;
+        }
+        foreach ($this->types->getParentMethodSymbols($classSymbol, $methodName) as $parentMethodSymbol) {
+            $relationships[] = new Relationship([
+                'symbol'            => $parentMethodSymbol,
+                'is_implementation' => true,
+                'is_reference'      => true,
+            ]);
+        }
+        return $relationships;
     }
 
     /**
