@@ -6,6 +6,7 @@ namespace ScipPhp;
 
 use LogicException;
 use PhpParser\Node\Const_;
+use PhpParser\Node\PropertyHook;
 use PhpParser\Node\Param;
 use PhpParser\Node\PropertyItem;
 use PhpParser\Node\Stmt\Class_;
@@ -35,7 +36,7 @@ final readonly class DocGenerator
     }
 
     /** @return non-empty-list<non-empty-string> */
-    public function create(Const_|ClassLike|ClassMethod|EnumCase|Function_|Param|PropertyItem $n): array
+    public function create(Const_|ClassLike|ClassMethod|EnumCase|Function_|Param|PropertyItem|PropertyHook $n): array
     {
         ['sign' => $s, 'doc' => $doc] = $this->signature($n);
         $s = "```php\n{$s}\n```";
@@ -46,7 +47,7 @@ final readonly class DocGenerator
     }
 
     /** @return array{sign: non-empty-string, doc: string} */
-    private function signature(Const_|ClassLike|ClassMethod|EnumCase|Function_|Param|PropertyItem $n): array
+    private function signature(Const_|ClassLike|ClassMethod|EnumCase|Function_|Param|PropertyItem|PropertyHook $n): array
     {
         if ($n instanceof Const_) {
             return $this->constSign($n);
@@ -91,6 +92,13 @@ final readonly class DocGenerator
         }
         if ($n instanceof PropertyItem) {
             return $this->propertySign($n);
+        }
+        if ($n instanceof PropertyHook) {
+            $sign = $this->printer->prettyPrint([$n]);
+            if ($sign === '') {
+                $sign = (string) $n->name;
+            }
+            return ['sign' => $sign, 'doc' => ''];
         }
 
         throw new LogicException('Unexpected node type: ' . $n::class);

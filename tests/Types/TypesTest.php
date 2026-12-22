@@ -45,6 +45,8 @@ final class TypesTest extends TestCase
 
     private Types $types;
 
+    private SymbolNamer $namer;
+
     #[Override]
     protected function setUp(): void
     {
@@ -56,6 +58,7 @@ final class TypesTest extends TestCase
         $composer = new Composer(self::TESTDATA_DIR);
         $namer = new SymbolNamer($composer);
 
+        $this->namer = $namer;
         $this->types = new Types($composer, $namer);
         $this->types->collect(...$composer->projectFiles());
     }
@@ -217,6 +220,62 @@ final class TypesTest extends TestCase
      * @param  non-empty-string  $name
      * @param  ?non-empty-string  $def
      */
+    public function testPropertyHookDoesNotThrowAndNamesGetSet(): void
+    {
+        $hooks = $this->findNodes(
+            'PropertyHookSample.php',
+            static fn (Node $n): bool => $n instanceof \PhpParser\Node\PropertyHook,
+        );
+        self::assertCount(2, $hooks);
+
+        $suffixes = [];
+        foreach ($hooks as $hook) {
+            $symbol = $this->namer->name($hook);
+            self::assertNotNull($symbol, 'PropertyHook must be named');
+            self::assertStringContainsString('#$isNotification.', $symbol);
+            self::assertStringEndsWith('().', $symbol);
+            $suffixes[] = $symbol;
+        }
+
+        $joined = implode(' ', $suffixes);
+        self::assertStringContainsString('.get().', $joined);
+        self::assertStringContainsString('.set().', $joined);
+
+        // collect() over the fixture must not throw LogicException
+        $defs = $this->typeDefs();
+        $foundClass = false;
+        foreach (array_keys($defs) as $key) {
+            if (str_ends_with((string) $key, 'TestData/PropertyHookSample#')) {
+                $foundClass = true;
+                break;
+            }
+        }
+        self::assertTrue($foundClass, 'PropertyHookSample class must be in defs');
+    }
+
+
+    /** @return list<Node> */
+    private function findNodes(string $filename, callable $filter): array
+    {
+        $path = self::TESTDATA_DIR . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . $filename;
+        $code = Reader::read($path);
+        $stmts = $this->parser->parse($code);
+        self::assertNotNull($stmts);
+        $finder = new FindingVisitor($filter);
+        $traverser = new NodeTraverser(new NameResolver(), new ParentConnectingVisitor(), $finder);
+        $traverser->traverse($stmts);
+        /** @var list<Node> */
+        return $finder->getFoundNodes();
+    }
+
+    /** @return array<string, mixed> */
+    private function typeDefs(): array
+    {
+        $reflection = new \ReflectionClass($this->types);
+        $property = $reflection->getProperty('defs');
+        return $property->getValue($this->types);
+    }
+
     private function assertName(string $filename, string $name, int $line, ?string $def): void
     {
         $x = $this->findNode(

@@ -13,6 +13,7 @@ use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\FunctionLike;
 use PhpParser\Node\Name;
 use PhpParser\Node\Param;
+use PhpParser\Node\PropertyHook;
 use PhpParser\Node\PropertyItem;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassLike;
@@ -236,6 +237,16 @@ final readonly class SymbolNamer
             return $this->desc("{$ns}{$class}", "#\${$n->name}.");
         }
 
+        if ($n instanceof PropertyHook) {
+            $propName = $this->propertyHookPropertyName($n);
+            $class = $this->classLikeName($n);
+            if ($propName === null || $class === null) {
+                return null;
+            }
+            $ns = $this->namespaceName($n);
+            return $this->desc("{$ns}{$class}", "#\${$propName}.{$n->name}().");
+        }
+
         throw new LogicException('Unexpected node type: ' . $n::class . '.');
     }
 
@@ -268,6 +279,20 @@ final readonly class SymbolNamer
             return "anon-class-{$c->getStartTokenPos()}";
         }
         return $name;
+    }
+
+    private function propertyHookPropertyName(PropertyHook $hook): ?string
+    {
+        $fromAttr = $hook->getAttribute('propertyName');
+        if (is_string($fromAttr) && $fromAttr !== '') {
+            return $fromAttr;
+        }
+        $parent = $hook->getAttribute('parent');
+        if ($parent instanceof PropertyItem) {
+            $name = (string) $parent->name;
+            return $name === '' ? null : $name;
+        }
+        return null;
     }
 
     private function classLike(Node $n): ?ClassLike
