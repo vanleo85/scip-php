@@ -39,6 +39,7 @@ use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassConst;
 use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\EnumCase;
+use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\Node\Stmt\Interface_;
 use PhpParser\Node\Stmt\Property;
 use PhpParser\Node\Stmt\Unset_;
@@ -339,6 +340,10 @@ final class Types
                 if ($paramType !== null) {
                     return $paramType;
                 }
+                $fromForeach = $this->foreachValueType($x);
+                if ($fromForeach !== null) {
+                    return $fromForeach;
+                }
             }
         }
 
@@ -365,6 +370,44 @@ final class Types
                 return $fromDoc;
             }
             return $this->typeParser->parse($p->type);
+        }
+        return null;
+    }
+
+    private function foreachValueType(Variable $x): ?Type
+    {
+        $p = $x->getAttribute('parent');
+        while ($p instanceof Node) {
+            if ($p instanceof Foreach_) {
+                $valueVar = $p->valueVar;
+                $match = ($valueVar instanceof Variable && is_string($valueVar->name) && $valueVar->name === $x->name)
+                    || $valueVar === $x;
+                if ($match) {
+                    return $this->iterableTypeOf($p->expr)?->valueType(null);
+                }
+            }
+            if ($p instanceof FunctionLike) {
+                return null;
+            }
+            $p = $p->getAttribute('parent');
+        }
+        return null;
+    }
+
+    private function iterableTypeOf(Expr $expr): ?IterableType
+    {
+        $t = $this->type($expr);
+        if ($t instanceof IterableType) {
+            return $t;
+        }
+        if ($t === null) {
+            return null;
+        }
+        foreach ($t->flatten() as $name) {
+            $stored = $this->defs[$name] ?? null;
+            if ($stored instanceof IterableType) {
+                return $stored;
+            }
         }
         return null;
     }

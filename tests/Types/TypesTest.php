@@ -374,6 +374,21 @@ final class TypesTest extends TestCase
         $this->assertLocalMethCall('LocalVars.php', 'f1', 48, null);
     }
 
+    public function testLocalVarFromForeachParam(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 57, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarFromForeachProperty(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 74, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarForeachUnknownStaysNull(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 64, null);
+    }
+
     /** Poison must win over the ClassF param: assign sets ClassF, ??= poisons it. */
     public function testAssignThenAssignOpPoisonBeatsParam(): void
     {

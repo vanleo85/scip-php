@@ -48,6 +48,33 @@ class LocalVars
         $f->f1();
     }
 
+    /**
+     * @param list<ClassF> $items
+     */
+    public function foreachList(array $items): void
+    {
+        foreach ($items as $item) {
+            $item->f1();
+        }
+    }
+
+    public function foreachUnknown(array $items): void
+    {
+        foreach ($items as $item) {
+            $item->f1();
+        }
+    }
+
+    /** @var list<ClassF> */
+    private array $fs = [];
+
+    public function foreachProp(): void
+    {
+        foreach ($this->fs as $f) {
+            $f->f1();
+        }
+    }
+
     private function makeUnknown(): mixed
     {
         return null;

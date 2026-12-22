@@ -24,6 +24,7 @@ use PHPStan\PhpDocParser\Ast\Type\ArrayShapeNode;
 use PHPStan\PhpDocParser\Ast\Type\ArrayTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\ConditionalTypeForParameterNode;
 use PHPStan\PhpDocParser\Ast\Type\ConditionalTypeNode;
+use PHPStan\PhpDocParser\Ast\Type\GenericTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\IdentifierTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\IntersectionTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\NullableTypeNode;
@@ -37,6 +38,7 @@ use function count;
 use function in_array;
 use function ltrim;
 use function str_starts_with;
+use function strtolower;
 
 final readonly class TypeParser
 {
@@ -133,6 +135,23 @@ final readonly class TypeParser
             $ifType = $this->parseDoc($node, $type->if);
             $elseType = $this->parseDoc($node, $type->else);
             return new CompositeType($ifType, $elseType);
+        }
+
+        if ($type instanceof GenericTypeNode) {
+            // list<T> / array<T> / iterable<T> → UniformIterableType(T)
+            // array<K,V> / iterable<K,V> → UniformIterableType(V)  (value type)
+            $base = strtolower($type->type->name);
+            if (in_array($base, ['list', 'array', 'iterable'], true)) {
+                $valueNode = $type->genericTypes[count($type->genericTypes) - 1] ?? null;
+                if ($valueNode !== null) {
+                    $t = $this->parseDoc($node, $valueNode);
+                    if ($t !== null) {
+                        return new UniformIterableType($t);
+                    }
+                }
+            }
+            // Other generics (Collection<T>, …) stay untyped in P0 — do not invent.
+            return null;
         }
 
         if ($type instanceof IdentifierTypeNode) {
