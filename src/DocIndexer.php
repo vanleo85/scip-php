@@ -7,10 +7,18 @@ namespace ScipPhp;
 use PhpParser\Comment\Doc;
 use PhpParser\Node;
 use PhpParser\Node\Const_;
+use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\AssignOp;
+use PhpParser\Node\Expr\AssignRef;
 use PhpParser\Node\Expr\ClassConstFetch;
+use PhpParser\Node\Expr\List_;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\NullsafeMethodCall;
 use PhpParser\Node\Expr\NullsafePropertyFetch;
+use PhpParser\Node\Expr\PostDec;
+use PhpParser\Node\Expr\PostInc;
+use PhpParser\Node\Expr\PreDec;
+use PhpParser\Node\Expr\PreInc;
 use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\StaticPropertyFetch;
@@ -29,6 +37,7 @@ use PhpParser\Node\Stmt\Interface_;
 use PhpParser\Node\Stmt\Namespace_;
 use PhpParser\Node\Stmt\Property;
 use PhpParser\Node\Stmt\Trait_;
+use PhpParser\Node\Stmt\Unset_;
 use PHPStan\PhpDocParser\Ast\Attribute;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocTagValueNode;
 use Scip\Occurrence;
@@ -145,6 +154,26 @@ final class DocIndexer
         }
 
         // ------- Usages -------
+
+        // Plain assignment: record type of the LHS local.
+        if ($n instanceof Assign) {
+            $this->types->recordAssign($n);
+            return;
+        }
+        // Other writes: poison affected locals (known-unknown) so no stale/false refs.
+        if (
+            $n instanceof AssignOp
+            || $n instanceof AssignRef
+            || $n instanceof PreInc
+            || $n instanceof PostInc
+            || $n instanceof PreDec
+            || $n instanceof PostDec
+            || $n instanceof Unset_
+            || $n instanceof List_
+        ) {
+            $this->types->noteOtherWrite($n);
+            return;
+        }
 
         if ($n instanceof ClassConstFetch && $n->name instanceof Identifier && $n->name->toString() !== '') {
             $symbol = $this->types->constDef($n->class, $n->name->toString());

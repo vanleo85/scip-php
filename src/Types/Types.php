@@ -8,14 +8,21 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\AssignOp;
+use PhpParser\Node\Expr\AssignRef;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Expr\Clone_;
 use PhpParser\Node\Expr\FuncCall;
+use PhpParser\Node\Expr\List_;
 use PhpParser\Node\Expr\Match_;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\New_;
 use PhpParser\Node\Expr\NullsafeMethodCall;
 use PhpParser\Node\Expr\NullsafePropertyFetch;
+use PhpParser\Node\Expr\PostDec;
+use PhpParser\Node\Expr\PostInc;
+use PhpParser\Node\Expr\PreDec;
+use PhpParser\Node\Expr\PreInc;
 use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\StaticPropertyFetch;
@@ -34,6 +41,7 @@ use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\EnumCase;
 use PhpParser\Node\Stmt\Interface_;
 use PhpParser\Node\Stmt\Property;
+use PhpParser\Node\Stmt\Unset_;
 use ScipPhp\Composer\Composer;
 use ScipPhp\Parser\DocCommentParser;
 use ScipPhp\Parser\Parser;
@@ -42,6 +50,7 @@ use ScipPhp\SymbolNamer;
 use ScipPhp\Types\Internal\CompositeType;
 use ScipPhp\Types\Internal\IterableType;
 use ScipPhp\Types\Internal\NamedType;
+use ScipPhp\Types\Internal\Scope;
 use ScipPhp\Types\Internal\Type;
 use ScipPhp\Types\Internal\TypeParser;
 
@@ -49,6 +58,7 @@ use function array_key_exists;
 use function in_array;
 use function is_string;
 use function ltrim;
+use function spl_object_id;
 use function strtolower;
 
 final class Types
@@ -68,6 +78,9 @@ final class Types
     /** @var array<non-empty-string, true> */
     private array $seenDepFiles;
 
+    /** @var array<int, Scope> keyed by spl_object_id(FunctionLike)|0 for top-level */
+    private array $scopes;
+
     public function __construct(
         private readonly Composer $composer,
         private readonly SymbolNamer $namer,
@@ -78,6 +91,7 @@ final class Types
         $this->uppers = [];
         $this->defs = [];
         $this->seenDepFiles = [];
+        $this->scopes = [];
     }
 
     /** @return ?non-empty-string */
@@ -167,6 +181,42 @@ final class Types
             }
         }
         return $parentMethods;
+    }
+
+    /**
+     * Record the type of a plain `=` assignment to a local variable.
+     * P0: only Expr\Assign with a Variable LHS lands here from DocIndexer.
+     */
+    public function recordAssign(Assign $n): void
+    {
+        if (!$n->var instanceof Variable || !is_string($n->var->name)) {
+            return;
+        }
+        $scope = $this->scopeFor($n);
+        $scope->set($n->var->name, $this->type($n->expr));
+    }
+
+    /**
+     * Poison locals written without a recoverable type:
+     * AssignOp (+= ??=), AssignRef (=&), ++/--, unset(), list() destructuring.
+     * Poison = Scope::remove (set name to null), never a real unset.
+     */
+    public function noteOtherWrite(Node $n): void
+    {
+        $scope = $this->scopeFor($n);
+        foreach ($this->writeTargetNames($n) as $name) {
+            $scope->remove($name);
+        }
+    }
+
+    /**
+     * Clear per-function local scopes. Call between files AND between the
+     * collectDefs pass and the usage pass: spl_object_id may be reused after
+     * AST nodes are GC'd. `defs` is NOT cleared.
+     */
+    public function resetLocalScopes(): void
+    {
+        $this->scopes = [];
     }
 
     private function type(Expr|Name $x): ?Type
@@ -279,9 +329,81 @@ final class Types
                 }
                 return new NamedType($name);
             }
+            if (is_string($x->name)) {
+                $scope = $this->scopeFor($x);
+                if ($scope->has($x->name)) {
+                    // null = poisoned/known-unknown, do NOT fall through.
+                    return $scope->get($x->name);
+                }
+            }
         }
 
         return null;
+    }
+
+    private function scopeFor(Node $n): Scope
+    {
+        $fn = $this->nearestFunctionLike($n);
+        $key = $fn === null ? 0 : spl_object_id($fn);
+        if (!isset($this->scopes[$key])) {
+            $this->scopes[$key] = new Scope();
+        }
+        return $this->scopes[$key];
+    }
+
+    private function nearestFunctionLike(Node $n): ?FunctionLike
+    {
+        $p = $n;
+        while ($p instanceof Node) {
+            if ($p instanceof FunctionLike) {
+                return $p;
+            }
+            $p = $p->getAttribute('parent');
+        }
+        return null;
+    }
+
+    /** @return list<string> */
+    private function writeTargetNames(Node $n): array
+    {
+        $vars = [];
+
+        // AssignOp/AssignRef/Inc/Dec: only a plain Variable is rebound;
+        // $obj->prop += 1 does not change $obj's type.
+        if (
+            $n instanceof AssignOp
+            || $n instanceof AssignRef
+            || $n instanceof PreInc
+            || $n instanceof PostInc
+            || $n instanceof PreDec
+            || $n instanceof PostDec
+        ) {
+            if ($n->var instanceof Variable && is_string($n->var->name)) {
+                $vars[] = $n->var->name;
+            }
+            return $vars;
+        }
+
+        if ($n instanceof Unset_) {
+            foreach ($n->vars as $v) {
+                if ($v instanceof Variable && is_string($v->name)) {
+                    $vars[] = $v->name;
+                }
+            }
+            return $vars;
+        }
+
+        // list($a, $b) / [$a, &$b] destructuring targets.
+        if ($n instanceof List_) {
+            foreach ($n->items as $item) {
+                if ($item !== null && $item->value instanceof Variable && is_string($item->value->name)) {
+                    $vars[] = $item->value->name;
+                }
+            }
+            return $vars;
+        }
+
+        return $vars;
     }
 
     /** @param  callable(non-empty-string): non-empty-string  $name */
