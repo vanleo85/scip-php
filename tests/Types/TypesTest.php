@@ -220,6 +220,32 @@ final class TypesTest extends TestCase
      * @param  non-empty-string  $name
      * @param  ?non-empty-string  $def
      */
+    public function testGetParentMethodSymbols(): void
+    {
+        $child = $this->findClassSymbol('OverrideChild');
+        $middle = $this->findClassSymbol('OverrideMiddle');
+        $impl = $this->findClassSymbol('RelationshipTestClass');
+        self::assertNotNull($child);
+        self::assertNotNull($middle);
+        self::assertNotNull($impl);
+
+        $parents = $this->types->getParentMethodSymbols($child, 'process');
+        self::assertCount(2, $parents);
+        $joined = implode(' ', $parents);
+        self::assertStringContainsString('OverrideMiddle#process', $joined);
+        self::assertStringContainsString('OverrideBase#process', $joined);
+
+        $middleParents = $this->types->getParentMethodSymbols($middle, 'process');
+        self::assertCount(1, $middleParents);
+        self::assertStringContainsString('OverrideBase#process', $middleParents[0]);
+
+        self::assertCount(0, $this->types->getParentMethodSymbols($child, 'nonExistentMethod'));
+
+        $iface = $this->types->getParentMethodSymbols($impl, 'run');
+        self::assertCount(1, $iface);
+        self::assertStringContainsString('RelationshipTestInterface#run', $iface[0]);
+    }
+
     public function testPropertyHookDoesNotThrowAndNamesGetSet(): void
     {
         $hooks = $this->findNodes(
@@ -253,6 +279,19 @@ final class TypesTest extends TestCase
         self::assertTrue($foundClass, 'PropertyHookSample class must be in defs');
     }
 
+
+    /** @return ?non-empty-string */
+    private function findClassSymbol(string $className): ?string
+    {
+        foreach (array_keys($this->typeDefs()) as $symbol) {
+            $symbol = (string) $symbol;
+            if (str_ends_with($symbol, "/{$className}#")) {
+                /** @var non-empty-string */
+                return $symbol;
+            }
+        }
+        return null;
+    }
 
     /** @return list<Node> */
     private function findNodes(string $filename, callable $filter): array

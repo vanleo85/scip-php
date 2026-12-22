@@ -144,6 +144,31 @@ final class Types
         );
     }
 
+    /**
+     * Parent method symbols that the given method overrides or implements.
+     *
+     * @param  non-empty-string  $classSymbol
+     * @param  non-empty-string  $methodName
+     * @return list<non-empty-string>
+     */
+    public function getParentMethodSymbols(string $classSymbol, string $methodName): array
+    {
+        $parentMethods = [];
+        $uppers = $this->uppers[$classSymbol] ?? [];
+        foreach ($uppers as $parentSymbol) {
+            $parentMethodSymbol = $this->namer->nameMeth($parentSymbol, $methodName);
+            if (array_key_exists($parentMethodSymbol, $this->defs)) {
+                $parentMethods[] = $parentMethodSymbol;
+            }
+            foreach ($this->getParentMethodSymbols($parentSymbol, $methodName) as $gpMethod) {
+                if (!in_array($gpMethod, $parentMethods, true)) {
+                    $parentMethods[] = $gpMethod;
+                }
+            }
+        }
+        return $parentMethods;
+    }
+
     private function type(Expr|Name $x): ?Type
     {
         if ($x instanceof ArrayDimFetch) {
