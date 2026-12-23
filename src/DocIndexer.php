@@ -32,6 +32,7 @@ use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\EnumCase;
+use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\Node\Stmt\Function_;
 use PhpParser\Node\Stmt\Interface_;
 use PhpParser\Node\Stmt\Namespace_;
@@ -170,6 +171,7 @@ final class DocIndexer
             || $n instanceof PostDec
             || $n instanceof Unset_
             || $n instanceof List_
+            || ($n instanceof Foreach_ && $n->byRef)
         ) {
             $this->types->noteOtherWrite($n);
             return;

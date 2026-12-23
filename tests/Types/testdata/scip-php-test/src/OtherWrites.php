@@ -43,4 +43,29 @@ class OtherWrites
         $f =& $GLOBALS['g'];
         $f->f1();
     }
+
+    public function shortDestructurePoisons(ClassF $f): void
+    {
+        [$f, $b] = [1, 2];
+        $f->f1();
+    }
+
+    public function nestedListPoisons(ClassF $f): void
+    {
+        list($a, list($f, $c)) = [1, [2, 3]];
+        $f->f1();
+    }
+
+    public function foreachByRefPoisons(ClassF $f, array $items): void
+    {
+        foreach ($items as &$f) {
+        }
+        $f->f1();
+    }
+
+    public function decPoisons(ClassF $f): void
+    {
+        $f--;
+        $f->f1();
+    }
 }

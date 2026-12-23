@@ -6,6 +6,7 @@ namespace ScipPhp\Types;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\Assign;
 use PhpParser\Node\Expr\AssignOp;
@@ -186,10 +187,17 @@ final class Types
 
     /**
      * Record the type of a plain `=` assignment to a local variable.
-     * P0: only Expr\Assign with a Variable LHS lands here from DocIndexer.
+     * Destructuring LHS (List_/Array_) poisons every nested Variable target.
      */
     public function recordAssign(Assign $n): void
     {
+        if ($n->var instanceof List_ || $n->var instanceof Array_) {
+            $scope = $this->scopeFor($n);
+            foreach ($this->writeTargetNames($n->var) as $name) {
+                $scope->remove($name);
+            }
+            return;
+        }
         if (!$n->var instanceof Variable || !is_string($n->var->name)) {
             return;
         }
@@ -383,6 +391,15 @@ final class Types
                 $match = ($valueVar instanceof Variable && is_string($valueVar->name) && $valueVar->name === $x->name)
                     || $valueVar === $x;
                 if ($match) {
+                    // foreach ($x as $x): the iterable is the same variable —
+                    // type($p->expr) would re-enter here and recurse forever.
+                    if (
+                        $p->expr instanceof Variable
+                        && is_string($p->expr->name)
+                        && $p->expr->name === $x->name
+                    ) {
+                        return null;
+                    }
                     return $this->iterableTypeOf($p->expr)?->valueType(null);
                 }
             }
@@ -464,11 +481,33 @@ final class Types
             return $vars;
         }
 
-        // list($a, $b) / [$a, &$b] destructuring targets.
-        if ($n instanceof List_) {
+        // list($a, $b) / [$a, &$b] destructuring targets (nested lists too).
+        if ($n instanceof List_ || $n instanceof Array_) {
             foreach ($n->items as $item) {
-                if ($item !== null && $item->value instanceof Variable && is_string($item->value->name)) {
+                if ($item === null) {
+                    continue;
+                }
+                if ($item->value instanceof Variable && is_string($item->value->name)) {
                     $vars[] = $item->value->name;
+                    continue;
+                }
+                if ($item->value instanceof List_ || $item->value instanceof Array_) {
+                    foreach ($this->writeTargetNames($item->value) as $nested) {
+                        $vars[] = $nested;
+                    }
+                }
+            }
+            return $vars;
+        }
+
+        // foreach ($items as &$ref): the ref is rebound by the loop body.
+        if ($n instanceof Foreach_ && $n->byRef) {
+            $valueVar = $n->valueVar;
+            if ($valueVar instanceof Variable && is_string($valueVar->name)) {
+                $vars[] = $valueVar->name;
+            } elseif ($valueVar instanceof List_ || $valueVar instanceof Array_) {
+                foreach ($this->writeTargetNames($valueVar) as $nested) {
+                    $vars[] = $nested;
                 }
             }
             return $vars;

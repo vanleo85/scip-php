@@ -24,6 +24,7 @@ use PhpParser\Node\Expr\StaticPropertyFetch;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
+use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\Node\Stmt\Unset_;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\FindingVisitor;
@@ -33,6 +34,7 @@ use PhpParser\NodeVisitorAbstract;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 use ScipPhp\Composer\Composer;
 use ScipPhp\File\Reader;
 use ScipPhp\SymbolNamer;
@@ -327,6 +329,21 @@ final class TypesTest extends TestCase
     {
         $this->types->resetLocalScopes();
         $this->assertLocalMethCall('LocalVars.php', 'f1', 12, 'TestData/ClassF#f1().');
+
+        $recorded = false;
+        foreach ($this->localScopes() as $scope) {
+            if ($scope->has('f')) {
+                $recorded = true;
+                break;
+            }
+        }
+        self::assertTrue($recorded, 'name "f" must be recorded before reset');
+
+        $this->types->resetLocalScopes();
+        self::assertSame([], $this->localScopes(), 'reset must drop every recorded name');
+        foreach ($this->localScopes() as $scope) {
+            self::assertFalse($scope->has('f'), 'recorded name must be gone after reset');
+        }
     }
 
     public function testScopeRemoveIsPoisonNotUnset(): void
@@ -401,8 +418,95 @@ final class TypesTest extends TestCase
         $this->assertLocalMethCall('OtherWrites.php', 'f1', 44, null);
     }
 
+    /** Short `[$f, $b] = ...` destructuring must poison every target. */
+    public function testShortDestructurePoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 50, null);
+    }
+
+    /** Nested `list($a, list($f, $c)) = ...` must poison inner targets too. */
+    public function testNestedListDestructurePoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 56, null);
+    }
+
+    /** `foreach ($items as &$f)` rebinds $f by reference: param ClassF must not resurrect. */
+    public function testForeachByRefPoisonsParam(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 63, null);
+    }
+
+    public function testDecPoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 69, null);
+    }
+
     /**
-     * Usage-pass simulation matching DocIndexer: leave-node order, recordAssign then methDef.
+     * foreach ($x as $x): valueVar name equals the iterable name —
+     * foreachValueType/iterableTypeOf must not mutually recurse (OOM).
+     */
+    public function testForeachSelfReferenceDoesNotRecurse(): void
+    {
+        $this->assertLocalMethCall('ForeachSelfRef.php', 'f1', 12, null);
+    }
+
+    /**
+     * Source-order fidelity: the def is resolved when the call is left,
+     * so a later reassignment must not affect an earlier call site.
+     */
+    public function testLastAssignWinsAtCallSite(): void
+    {
+        $this->assertLocalMethCall('LastWins.php', 'f1', 12, 'TestData/ClassF#f1().');
+        $this->assertLocalMethCall('LastWins.php', 'b1', 14, 'TestData/ClassB#b1().');
+    }
+
+    /**
+     * recordAssign must poison destructuring LHS targets itself
+     * (List_/Array_), not rely on the List_ leave side-channel.
+     */
+    public function testRecordAssignPoisonsDestructuringLhs(): void
+    {
+        $stmts = $this->parser->parse(
+            '<?php [$f, $b] = [1, 2]; list($a, list($c, $d)) = [1, [2, 3]];',
+        );
+        self::assertNotNull($stmts);
+
+        $assigns = $this->findNodesFrom($stmts, static fn(Node $n): bool => $n instanceof Assign);
+        self::assertCount(2, $assigns);
+        foreach ($assigns as $assign) {
+            self::assertInstanceOf(Assign::class, $assign);
+            $this->types->recordAssign($assign);
+        }
+
+        $scope = $this->localScopes()[0] ?? null;
+        self::assertNotNull($scope, 'top-level scope (key 0) must exist');
+        foreach (['f', 'b', 'a', 'c', 'd'] as $name) {
+            self::assertTrue($scope->has($name), "{$name} must be recorded");
+            self::assertNull($scope->get($name), "{$name} must be poisoned (known-unknown)");
+        }
+    }
+
+    /** recordAssign must keep plain Variable LHS binding a real type. */
+    public function testRecordAssignStillSetsPlainVariable(): void
+    {
+        $stmts = $this->parser->parse('<?php namespace TestData; $v = new ClassF();');
+        self::assertNotNull($stmts);
+
+        $assigns = $this->findNodesFrom($stmts, static fn(Node $n): bool => $n instanceof Assign);
+        self::assertCount(1, $assigns);
+        self::assertInstanceOf(Assign::class, $assigns[0]);
+        $this->types->recordAssign($assigns[0]);
+
+        $scope = $this->localScopes()[0] ?? null;
+        self::assertNotNull($scope);
+        self::assertTrue($scope->has('v'));
+        self::assertNotNull($scope->get('v'));
+    }
+
+    /**
+     * Usage-pass simulation matching DocIndexer: leave-node order,
+     * recordAssign/noteOtherWrite then methDef evaluated AT the call's
+     * leave — later assignments must not affect earlier call sites.
      */
     private function assertLocalMethCall(
         string $filename,
@@ -417,6 +521,8 @@ final class TypesTest extends TestCase
 
         $visitor = new class ($this->types, $name, $line) extends NodeVisitorAbstract {
             public MethodCall|NullsafeMethodCall|null $found = null;
+
+            public ?string $def = null;
 
             public function __construct(
                 private Types $types,
@@ -440,6 +546,7 @@ final class TypesTest extends TestCase
                     || $n instanceof PostDec
                     || $n instanceof Unset_
                     || $n instanceof List_
+                    || ($n instanceof Foreach_ && $n->byRef)
                 ) {
                     $this->types->noteOtherWrite($n);
                     return null;
@@ -451,6 +558,7 @@ final class TypesTest extends TestCase
                     && $n->getStartLine() === $this->line
                 ) {
                     $this->found = $n;
+                    $this->def = $this->types->methDef($n->var, $this->name);
                 }
                 return null;
             }
@@ -465,7 +573,7 @@ final class TypesTest extends TestCase
 
         $found = $visitor->found;
         self::assertNotNull($found, "no {$name} call at {$filename}:{$line}");
-        $d = $this->types->methDef($found->var, $name);
+        $d = $visitor->def;
         if ($def === null) {
             self::assertNull($d);
             return;
@@ -474,6 +582,26 @@ final class TypesTest extends TestCase
         self::assertStringEndsWith($def, $d);
     }
 
+    /**
+     * @param  list<Node>  $stmts
+     * @param  callable(Node): bool  $filter
+     * @return list<Node>
+     */
+    private function findNodesFrom(array $stmts, callable $filter): array
+    {
+        $finder = new FindingVisitor($filter);
+        $traverser = new NodeTraverser(new NameResolver(), new ParentConnectingVisitor(), $finder);
+        $traverser->traverse($stmts);
+        return $finder->getFoundNodes();
+    }
+
+    /** @return array<int, Scope> */
+    private function localScopes(): array
+    {
+        $reflection = new ReflectionClass($this->types);
+        $property = $reflection->getProperty('scopes');
+        return $property->getValue($this->types);
+    }
 
     /** @return ?non-empty-string */
     private function findClassSymbol(string $className): ?string
@@ -505,7 +633,7 @@ final class TypesTest extends TestCase
     /** @return array<string, mixed> */
     private function typeDefs(): array
     {
-        $reflection = new \ReflectionClass($this->types);
+        $reflection = new ReflectionClass($this->types);
         $property = $reflection->getProperty('defs');
         return $property->getValue($this->types);
     }
