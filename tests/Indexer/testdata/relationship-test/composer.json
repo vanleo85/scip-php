@@ -1,0 +1,11 @@
+{
+    "name": "davidrjenni/scip-php-relationship-test",
+    "description": "A package containing test fixtures",
+    "license": "MIT",
+    "minimum-stability": "dev",
+    "autoload": {
+        "psr-4": {
+            "TestData\\": "src"
+        }
+    }
+}

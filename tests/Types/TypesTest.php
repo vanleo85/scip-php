@@ -6,26 +6,40 @@ namespace Tests\Types;
 
 use Override;
 use PhpParser\Node;
+use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\AssignOp;
+use PhpParser\Node\Expr\AssignRef;
 use PhpParser\Node\Expr\ClassConstFetch;
+use PhpParser\Node\Expr\List_;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\NullsafeMethodCall;
 use PhpParser\Node\Expr\NullsafePropertyFetch;
+use PhpParser\Node\Expr\PostDec;
+use PhpParser\Node\Expr\PostInc;
+use PhpParser\Node\Expr\PreDec;
+use PhpParser\Node\Expr\PreInc;
 use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\StaticPropertyFetch;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
+use PhpParser\Node\Stmt\Foreach_;
+use PhpParser\Node\Stmt\Unset_;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\FindingVisitor;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\NodeVisitor\ParentConnectingVisitor;
+use PhpParser\NodeVisitorAbstract;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 use ScipPhp\Composer\Composer;
 use ScipPhp\File\Reader;
 use ScipPhp\SymbolNamer;
+use ScipPhp\Types\Internal\NamedType;
+use ScipPhp\Types\Internal\Scope;
 use ScipPhp\Types\Types;
 
 use function str_ends_with;
@@ -45,6 +59,8 @@ final class TypesTest extends TestCase
 
     private Types $types;
 
+    private SymbolNamer $namer;
+
     #[Override]
     protected function setUp(): void
     {
@@ -56,6 +72,7 @@ final class TypesTest extends TestCase
         $composer = new Composer(self::TESTDATA_DIR);
         $namer = new SymbolNamer($composer);
 
+        $this->namer = $namer;
         $this->types = new Types($composer, $namer);
         $this->types->collect(...$composer->projectFiles());
     }
@@ -217,6 +234,410 @@ final class TypesTest extends TestCase
      * @param  non-empty-string  $name
      * @param  ?non-empty-string  $def
      */
+    public function testGetParentMethodSymbols(): void
+    {
+        $child = $this->findClassSymbol('OverrideChild');
+        $middle = $this->findClassSymbol('OverrideMiddle');
+        $impl = $this->findClassSymbol('RelationshipTestClass');
+        self::assertNotNull($child);
+        self::assertNotNull($middle);
+        self::assertNotNull($impl);
+
+        $parents = $this->types->getParentMethodSymbols($child, 'process');
+        self::assertCount(2, $parents);
+        $joined = implode(' ', $parents);
+        self::assertStringContainsString('OverrideMiddle#process', $joined);
+        self::assertStringContainsString('OverrideBase#process', $joined);
+
+        $middleParents = $this->types->getParentMethodSymbols($middle, 'process');
+        self::assertCount(1, $middleParents);
+        self::assertStringContainsString('OverrideBase#process', $middleParents[0]);
+
+        self::assertCount(0, $this->types->getParentMethodSymbols($child, 'nonExistentMethod'));
+
+        $iface = $this->types->getParentMethodSymbols($impl, 'run');
+        self::assertCount(1, $iface);
+        self::assertStringContainsString('RelationshipTestInterface#run', $iface[0]);
+    }
+
+    public function testPropertyHookDoesNotThrowAndNamesGetSet(): void
+    {
+        $hooks = $this->findNodes(
+            'PropertyHookSample.php',
+            static fn (Node $n): bool => $n instanceof \PhpParser\Node\PropertyHook,
+        );
+        self::assertCount(2, $hooks);
+
+        $suffixes = [];
+        foreach ($hooks as $hook) {
+            $symbol = $this->namer->name($hook);
+            self::assertNotNull($symbol, 'PropertyHook must be named');
+            self::assertStringContainsString('#$isNotification.', $symbol);
+            self::assertStringEndsWith('().', $symbol);
+            $suffixes[] = $symbol;
+        }
+
+        $joined = implode(' ', $suffixes);
+        self::assertStringContainsString('.get().', $joined);
+        self::assertStringContainsString('.set().', $joined);
+
+        // collect() over the fixture must not throw LogicException
+        $defs = $this->typeDefs();
+        $foundClass = false;
+        foreach (array_keys($defs) as $key) {
+            if (str_ends_with((string) $key, 'TestData/PropertyHookSample#')) {
+                $foundClass = true;
+                break;
+            }
+        }
+        self::assertTrue($foundClass, 'PropertyHookSample class must be in defs');
+    }
+
+    public function testLocalVarFromNew(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 12, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarFromStaticCall(): void
+    {
+        // ClassF::f2(): ClassA → $a->a1()
+        $this->assertLocalMethCall('LocalVars.php', 'a1', 18, 'TestData/ClassA#a1().');
+    }
+
+    public function testLocalVarFromNewNullsafe(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 24, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarUnknownStaysNull(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 30, null);
+    }
+
+    public function testLocalVarScopeDoesNotLeakAcrossFunctions(): void
+    {
+        // assignNew binds $f in its own scope only; assignUnknown must not see ClassF
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 30, null);
+        // first() binds $f; second() has neither assignment nor param → must stay null
+        $this->types->resetLocalScopes();
+        $this->assertLocalMethCall('ScopeLeak.php', 'f1', 12, 'TestData/ClassF#f1().');
+        $this->types->resetLocalScopes();
+        $this->assertLocalMethCall('ScopeLeak.php', 'f1', 17, null);
+    }
+
+    public function testResetLocalScopesClearsEnvironment(): void
+    {
+        $this->types->resetLocalScopes();
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 12, 'TestData/ClassF#f1().');
+
+        $recorded = false;
+        foreach ($this->localScopes() as $scope) {
+            if ($scope->has('f')) {
+                $recorded = true;
+                break;
+            }
+        }
+        self::assertTrue($recorded, 'name "f" must be recorded before reset');
+
+        $this->types->resetLocalScopes();
+        self::assertSame([], $this->localScopes(), 'reset must drop every recorded name');
+        foreach ($this->localScopes() as $scope) {
+            self::assertFalse($scope->has('f'), 'recorded name must be gone after reset');
+        }
+    }
+
+    public function testScopeRemoveIsPoisonNotUnset(): void
+    {
+        $scope = new Scope();
+        $scope->set('x', new NamedType('TestData/ClassF#'));
+        $scope->remove('x');
+        self::assertTrue($scope->has('x'), 'remove() must keep the key (known-unknown)');
+        self::assertNull($scope->get('x'));
+        self::assertFalse((new Scope())->has('x'));
+    }
+
+    public function testAssignOpPoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 12, null);
+    }
+
+    public function testAssignRefPoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 18, null);
+    }
+
+    public function testUnsetPoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 24, null);
+    }
+
+    public function testIncPoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 30, null);
+    }
+
+    public function testLocalVarFromNativeParam(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 35, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarFromDocParam(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 43, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarUntypedParamStaysNull(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 48, null);
+    }
+
+    public function testLocalVarFromForeachParam(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 57, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarFromForeachProperty(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 74, 'TestData/ClassF#f1().');
+    }
+
+    public function testLocalVarForeachUnknownStaysNull(): void
+    {
+        $this->assertLocalMethCall('LocalVars.php', 'f1', 64, null);
+    }
+
+    /** Poison must win over the ClassF param: assign sets ClassF, ??= poisons it. */
+    public function testAssignThenAssignOpPoisonBeatsParam(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 37, null);
+    }
+
+    /** Poison must win over the ClassF param: assign sets ClassF, =& poisons it. */
+    public function testAssignThenAssignRefPoisonBeatsParam(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 44, null);
+    }
+
+    /** Short `[$f, $b] = ...` destructuring must poison every target. */
+    public function testShortDestructurePoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 50, null);
+    }
+
+    /** Nested `list($a, list($f, $c)) = ...` must poison inner targets too. */
+    public function testNestedListDestructurePoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 56, null);
+    }
+
+    /** `foreach ($items as &$f)` rebinds $f by reference: param ClassF must not resurrect. */
+    public function testForeachByRefPoisonsParam(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 63, null);
+    }
+
+    public function testDecPoisonsLocal(): void
+    {
+        $this->assertLocalMethCall('OtherWrites.php', 'f1', 69, null);
+    }
+
+    /**
+     * foreach ($x as $x): valueVar name equals the iterable name —
+     * foreachValueType/iterableTypeOf must not mutually recurse (OOM).
+     */
+    public function testForeachSelfReferenceDoesNotRecurse(): void
+    {
+        $this->assertLocalMethCall('ForeachSelfRef.php', 'f1', 12, null);
+    }
+
+    /**
+     * Source-order fidelity: the def is resolved when the call is left,
+     * so a later reassignment must not affect an earlier call site.
+     */
+    public function testLastAssignWinsAtCallSite(): void
+    {
+        $this->assertLocalMethCall('LastWins.php', 'f1', 12, 'TestData/ClassF#f1().');
+        $this->assertLocalMethCall('LastWins.php', 'b1', 14, 'TestData/ClassB#b1().');
+    }
+
+    /**
+     * recordAssign must poison destructuring LHS targets itself
+     * (List_/Array_), not rely on the List_ leave side-channel.
+     */
+    public function testRecordAssignPoisonsDestructuringLhs(): void
+    {
+        $stmts = $this->parser->parse(
+            '<?php [$f, $b] = [1, 2]; list($a, list($c, $d)) = [1, [2, 3]];',
+        );
+        self::assertNotNull($stmts);
+
+        $assigns = $this->findNodesFrom($stmts, static fn(Node $n): bool => $n instanceof Assign);
+        self::assertCount(2, $assigns);
+        foreach ($assigns as $assign) {
+            self::assertInstanceOf(Assign::class, $assign);
+            $this->types->recordAssign($assign);
+        }
+
+        $scope = $this->localScopes()[0] ?? null;
+        self::assertNotNull($scope, 'top-level scope (key 0) must exist');
+        foreach (['f', 'b', 'a', 'c', 'd'] as $name) {
+            self::assertTrue($scope->has($name), "{$name} must be recorded");
+            self::assertNull($scope->get($name), "{$name} must be poisoned (known-unknown)");
+        }
+    }
+
+    /** recordAssign must keep plain Variable LHS binding a real type. */
+    public function testRecordAssignStillSetsPlainVariable(): void
+    {
+        $stmts = $this->parser->parse('<?php namespace TestData; $v = new ClassF();');
+        self::assertNotNull($stmts);
+
+        $assigns = $this->findNodesFrom($stmts, static fn(Node $n): bool => $n instanceof Assign);
+        self::assertCount(1, $assigns);
+        self::assertInstanceOf(Assign::class, $assigns[0]);
+        $this->types->recordAssign($assigns[0]);
+
+        $scope = $this->localScopes()[0] ?? null;
+        self::assertNotNull($scope);
+        self::assertTrue($scope->has('v'));
+        self::assertNotNull($scope->get('v'));
+    }
+
+    /**
+     * Usage-pass simulation matching DocIndexer: leave-node order,
+     * recordAssign/noteOtherWrite then methDef evaluated AT the call's
+     * leave — later assignments must not affect earlier call sites.
+     */
+    private function assertLocalMethCall(
+        string $filename,
+        string $name,
+        int $line,
+        ?string $def,
+    ): void {
+        $path = self::TESTDATA_DIR . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . $filename;
+        $code = Reader::read($path);
+        $stmts = $this->parser->parse($code);
+        self::assertNotNull($stmts);
+
+        $visitor = new class ($this->types, $name, $line) extends NodeVisitorAbstract {
+            public MethodCall|NullsafeMethodCall|null $found = null;
+
+            public ?string $def = null;
+
+            public function __construct(
+                private Types $types,
+                private string $name,
+                private int $line,
+            ) {
+            }
+
+            public function leaveNode(Node $n): ?Node
+            {
+                if ($n instanceof Assign) {
+                    $this->types->recordAssign($n);
+                    return null;
+                }
+                if (
+                    $n instanceof AssignOp
+                    || $n instanceof AssignRef
+                    || $n instanceof PreInc
+                    || $n instanceof PostInc
+                    || $n instanceof PreDec
+                    || $n instanceof PostDec
+                    || $n instanceof Unset_
+                    || $n instanceof List_
+                    || ($n instanceof Foreach_ && $n->byRef)
+                ) {
+                    $this->types->noteOtherWrite($n);
+                    return null;
+                }
+                if (
+                    ($n instanceof MethodCall || $n instanceof NullsafeMethodCall)
+                    && $n->name instanceof Identifier
+                    && $n->name->toString() === $this->name
+                    && $n->getStartLine() === $this->line
+                ) {
+                    $this->found = $n;
+                    $this->def = $this->types->methDef($n->var, $this->name);
+                }
+                return null;
+            }
+        };
+
+        $traverser = new NodeTraverser(
+            new NameResolver(),
+            new ParentConnectingVisitor(),
+            $visitor,
+        );
+        $traverser->traverse($stmts);
+
+        $found = $visitor->found;
+        self::assertNotNull($found, "no {$name} call at {$filename}:{$line}");
+        $d = $visitor->def;
+        if ($def === null) {
+            self::assertNull($d);
+            return;
+        }
+        self::assertNotNull($d, "expected def for {$filename}:{$line} {$name}");
+        self::assertStringEndsWith($def, $d);
+    }
+
+    /**
+     * @param  list<Node>  $stmts
+     * @param  callable(Node): bool  $filter
+     * @return list<Node>
+     */
+    private function findNodesFrom(array $stmts, callable $filter): array
+    {
+        $finder = new FindingVisitor($filter);
+        $traverser = new NodeTraverser(new NameResolver(), new ParentConnectingVisitor(), $finder);
+        $traverser->traverse($stmts);
+        return $finder->getFoundNodes();
+    }
+
+    /** @return array<int, Scope> */
+    private function localScopes(): array
+    {
+        $reflection = new ReflectionClass($this->types);
+        $property = $reflection->getProperty('scopes');
+        return $property->getValue($this->types);
+    }
+
+    /** @return ?non-empty-string */
+    private function findClassSymbol(string $className): ?string
+    {
+        foreach (array_keys($this->typeDefs()) as $symbol) {
+            $symbol = (string) $symbol;
+            if (str_ends_with($symbol, "/{$className}#")) {
+                /** @var non-empty-string */
+                return $symbol;
+            }
+        }
+        return null;
+    }
+
+    /** @return list<Node> */
+    private function findNodes(string $filename, callable $filter): array
+    {
+        $path = self::TESTDATA_DIR . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . $filename;
+        $code = Reader::read($path);
+        $stmts = $this->parser->parse($code);
+        self::assertNotNull($stmts);
+        $finder = new FindingVisitor($filter);
+        $traverser = new NodeTraverser(new NameResolver(), new ParentConnectingVisitor(), $finder);
+        $traverser->traverse($stmts);
+        /** @var list<Node> */
+        return $finder->getFoundNodes();
+    }
+
+    /** @return array<string, mixed> */
+    private function typeDefs(): array
+    {
+        $reflection = new ReflectionClass($this->types);
+        $property = $reflection->getProperty('defs');
+        return $property->getValue($this->types);
+    }
+
     private function assertName(string $filename, string $name, int $line, ?string $def): void
     {
         $x = $this->findNode(

@@ -53,7 +53,9 @@ final readonly class PosResolver
     public static function posInDoc(string $doc, int $startLine, string $tagName, string $name): array
     {
         $quotedName = preg_quote($name);
-        $pattern = "/^\s*(\/)?\*+\s*{$tagName}[\s\S]*{$quotedName}($|\(|\s+)/m";
+        // Name must not be a prefix of a longer identifier (foo vs fooBar).
+        // Do not require a particular terminator — PHPDoc uses `;`, `=`, `)`, …
+        $pattern = "/^\s*(\/)?\*+\s*{$tagName}[\s\S]*{$quotedName}(?![A-Za-z0-9_])/m";
         if (preg_match($pattern, $doc) !== 1) {
             throw new RuntimeException("Cannot find {$tagName} {$name} in doc comment: {$doc}.");
         }

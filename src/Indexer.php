@@ -61,10 +61,15 @@ final readonly class Indexer
     {
         $projectFiles = $this->composer->projectFiles();
         $this->types->collect(...$projectFiles);
+        // Local scopes are only for the usage pass; defs must survive this reset.
+        $this->types->resetLocalScopes();
 
         $documents = [];
         $extSymbols = [];
         foreach ($projectFiles as $filename) {
+            // spl_object_id of FunctionLike nodes may be reused after AST GC
+            // between files, so scopes must start clean for each usage traverse.
+            $this->types->resetLocalScopes();
             $indexer = new DocIndexer($this->composer, $this->namer, $this->types);
             $this->parser->traverse($filename, $indexer, $indexer->index(...));
             $documents[] = new Document([

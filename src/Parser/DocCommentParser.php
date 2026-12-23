@@ -6,6 +6,9 @@ namespace ScipPhp\Parser;
 
 use PhpParser\Comment\Doc;
 use PhpParser\Node;
+use PhpParser\Node\Expr\Variable;
+use PhpParser\Node\FunctionLike;
+use PhpParser\Node\Param;
 use PHPStan\PhpDocParser\Ast\PhpDoc\MethodTagValueNode;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocNode;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PropertyTagValueNode;
@@ -18,6 +21,7 @@ use PHPStan\PhpDocParser\Parser\TypeParser;
 use PHPStan\PhpDocParser\ParserConfig;
 
 use function count;
+use function is_string;
 
 final readonly class DocCommentParser
 {
@@ -60,6 +64,32 @@ final readonly class DocCommentParser
             return null;
         }
         return $tags[0]->type;
+    }
+
+    public function parseParamType(Param $p): ?TypeNode
+    {
+        if (!$p->var instanceof Variable || !is_string($p->var->name)) {
+            return null;
+        }
+        $want = '$' . $p->var->name;
+
+        // Prefer enclosing FunctionLike doc (standard for @param)
+        $fn = $p->getAttribute('parent');
+        while ($fn instanceof Node && !$fn instanceof FunctionLike) {
+            $fn = $fn->getAttribute('parent');
+        }
+        foreach ([$fn instanceof FunctionLike ? $fn->getDocComment() : null, $p->getDocComment()] as $doc) {
+            if ($doc === null) {
+                continue;
+            }
+            $n = $this->parse($doc);
+            foreach ($n->getParamTagValues() as $tag) {
+                if ($tag->parameterName === $want) {
+                    return $tag->type;
+                }
+            }
+        }
+        return null;
     }
 
     /** @return array<array-key, PropertyTagValueNode> */
