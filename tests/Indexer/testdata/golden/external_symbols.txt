@@ -1,0 +1,10 @@
+scip-php composer davidrjenni/scip-php-test-dep 3e11662443768bf3887b227b8510bc789ed151c6 Test/Dep/ClassI#
+scip-php composer davidrjenni/scip-php-test-dep 3e11662443768bf3887b227b8510bc789ed151c6 Test/Dep/ClassI#$i1.
+scip-php composer davidrjenni/scip-php-test-dep 3e11662443768bf3887b227b8510bc789ed151c6 Test/Dep/ClassI#I1.
+scip-php composer davidrjenni/scip-php-test-dep 3e11662443768bf3887b227b8510bc789ed151c6 Test/Dep/ClassI#i1().
+scip-php composer php 8.6.1 Exception#
+scip-php composer php 8.6.1 Exception#__construct().
+scip-php composer php 8.6.1 Exception#getCode().
+scip-php composer php 8.6.1 PHP_MAJOR_VERSION.
+scip-php composer php 8.6.1 count().
+scip-php composer php 8.6.1 strlen().
